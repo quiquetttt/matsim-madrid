@@ -1,5 +1,7 @@
 # matsim-example-project
 
+**Madrid:** the code with which the logical road graph V was closed (V v5.3, 22-11-2026) is documented, in Spanish, in [scenarios/madrid/README.md](scenarios/madrid/README.md). Data are not in this repository.
+
 A small example of how to use MATSim as a library.
 
 By default, this project uses the latest (pre-)release. In order to use a different version, edit `pom.xml`.

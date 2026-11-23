@@ -24,3 +24,11 @@ hs_err_pid*
 # IntelliJ
 /.idea/
 *.iml
+
+# Madrid (V v5.3): los datos y las salidas no van al repositorio; vease scenarios/madrid/README.md
+dependency-reduced-pom.xml
+output*/
+*.xml.gz
+*.gpkg
+/scenarios/madrid/input
+/scenarios/madrid/local

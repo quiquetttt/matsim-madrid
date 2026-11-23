@@ -1,0 +1,2 @@
+# tanda 4 (22-11-2026): C1 sobre V v5.3, con el router corregido y la guardia. NOMBRE CONFIG SEMILLA XMX opciones
+C1_v53 C1_v53.xml 4711 10g --penal 03_Datos/analisis/mapa_gis_madrid/resultados/2026-11-22_V_v5_3/matsim/penalizados_V_v5.tsv --ultimo-giro
