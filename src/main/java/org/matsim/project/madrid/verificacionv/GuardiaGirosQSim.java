@@ -4,8 +4,11 @@ import com.google.inject.Inject;
 import com.google.inject.Provider;
 import org.matsim.api.core.v01.Id;
 import org.matsim.api.core.v01.Scenario;
+import org.matsim.api.core.v01.events.VehicleLeavesTrafficEvent;
+import org.matsim.api.core.v01.events.handler.VehicleLeavesTrafficEventHandler;
 import org.matsim.api.core.v01.network.Link;
 import org.matsim.core.api.experimental.events.EventsManager;
+import org.matsim.core.controler.AbstractModule;
 import org.matsim.core.controler.Controler;
 import org.matsim.core.mobsim.qsim.AbstractQSimModule;
 import org.matsim.core.mobsim.qsim.qnetsimengine.ConfigurableQNetworkFactory;
@@ -38,11 +41,20 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * No es un modelo de comportamiento: sirve para que la simulacion falle de forma visible y separar la prueba del
  * router de la prueba de la simulacion. El modo se toma del tipo de vehiculo (networkMode), no del agente.
+ *
+ * Fase P (23-11-2026): la guardia olvida el historial de un vehiculo cuando este aparca (VehicleLeavesTrafficEvent) y
+ * al empezar cada iteracion. Una secuencia prohibida de varios enlaces solo cuenta dentro de un mismo viaje, que es lo
+ * que comprueban el router y el verificador de eventos. Antes, un coche que llegaba por los primeros enlaces de una
+ * secuencia, aparcaba en uno intermedio y salia horas despues por el ultimo era abortado (4 casos en T10, ola 4).
+ * Con olvidarAlAparcar = false se reproduce el comportamiento anterior.
  */
-public final class GuardiaGirosQSim implements TurnAcceptanceLogic {
+public final class GuardiaGirosQSim implements TurnAcceptanceLogic, VehicleLeavesTrafficEventHandler {
 
 	private final DefaultTurnAcceptanceLogic base = new DefaultTurnAcceptanceLogic();
 	private final Map<Id<Vehicle>, Deque<Id<Link>>> historia = new ConcurrentHashMap<>();
+	private final boolean olvidarAlAparcar;
+	/** veces que se ha borrado el historial de un vehiculo al aparcar */
+	public final AtomicLong olvidos = new AtomicLong();
 	private final int profundidad;
 	public final AtomicLong comprobaciones = new AtomicLong();
 	public final AtomicLong abortosModo = new AtomicLong();
@@ -52,6 +64,11 @@ public final class GuardiaGirosQSim implements TurnAcceptanceLogic {
 	private final Map<Id<Link>, Map<String, List<List<Id<Link>>>>> prohibidas = new HashMap<>();
 
 	public GuardiaGirosQSim(Scenario scenario) {
+		this(scenario, true);
+	}
+
+	public GuardiaGirosQSim(Scenario scenario, boolean olvidarAlAparcar) {
+		this.olvidarAlAparcar = olvidarAlAparcar;
 		int max = 1;
 		for (Link l : scenario.getNetwork().getLinks().values()) {
 			DisallowedNextLinks d = NetworkUtils.getDisallowedNextLinks(l);
@@ -65,6 +82,19 @@ public final class GuardiaGirosQSim implements TurnAcceptanceLogic {
 			}
 		}
 		this.profundidad = max + 1;
+	}
+
+	/** El vehiculo aparca: su historial deja de contar para el viaje siguiente. */
+	@Override
+	public void handleEvent(VehicleLeavesTrafficEvent e) {
+		if (olvidarAlAparcar && historia.remove(e.getVehicleId()) != null) {
+			olvidos.incrementAndGet();
+		}
+	}
+
+	@Override
+	public void reset(int iteracion) {
+		historia.clear();
 	}
 
 	@Override
@@ -133,8 +163,14 @@ public final class GuardiaGirosQSim implements TurnAcceptanceLogic {
 		return false;
 	}
 
-	/** Instala la guardia sustituyendo la fabrica de red de QSim. */
+	/** Instala la guardia sustituyendo la fabrica de red de QSim y la suscribe a los eventos de aparcamiento. */
 	public static void instalar(Controler controler, Scenario scenario, GuardiaGirosQSim guardia) {
+		controler.addOverridingModule(new AbstractModule() {
+			@Override
+			public void install() {
+				addEventHandlerBinding().toInstance(guardia);
+			}
+		});
 		controler.addOverridingQSimModule(new AbstractQSimModule() {
 			@Override
 			protected void configureQSim() {

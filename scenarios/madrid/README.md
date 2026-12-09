@@ -16,6 +16,7 @@ Como en [matsim-berlin](https://github.com/matsim-scenarios/matsim-berlin), el c
 | `comprobacion` | `ComprobarRed`: carga la red con el lector estándar y comprueba atributos, nodos, bucles, `DisallowedNextLinks` y, si se da, los `networkChangeEvents`. |
 | `verificacionv` | Verificación de V del 05-11-2026: conversión inicial, `GuardiaGirosQSim` (aborta un vehículo que hace un giro o usa un modo prohibido en QSim), casos mínimos y su prueba JUnit. |
 | `permisos` | `PenalizacionAcceso` (coste extra en los enlaces de acceso restringido, leído de `penalizados_V_v5.tsv`) y sus casos mínimos. |
+| `peatonal` | Fase P (P v2.1 aprobada): andar por el grafo peatonal P sin simularlo en la cola. Ver [Fase P](#fase-p-andar-por-el-grafo-peatonal-p-p-v21-aprobada). |
 
 `ultimogiro.Ejecutar` usa `permisos.PenalizacionAcceso` y `verificacionv.GuardiaGirosQSim`.
 
@@ -143,9 +144,117 @@ Bajo `local/` (carpeta local, no publicada). Las poblaciones G02b, G10 y G10b se
 
 - **6 requisitos fallidos, aceptados por escrito el 22-11-2026.** C-11 (condicionales y horarios) y S-08 se descartaron el 10-11. S-09, S-11, S-27 y F-07b son límites de MATSim, aceptados y mitigados.
 - **D04, pendiente conocido.** Es un ramal con `access=no` en OSM, pintado y sin barrera en la ortofoto. Sigue solo para autobús hasta tener una fuente del cierre; si no la hay, habrá que decidir si se abre a coche y moto (312 m de rodeo).
-- **La guardia debe olvidar el historial cuando el vehículo aparca.** `GuardiaGirosQSim` guarda el historial del vehículo entre viajes. En T10 abortó 4 vehículos que completaron una secuencia prohibida de varios enlaces entre dos viajes: llegaron por los primeros enlaces, aparcaron en uno intermedio y salieron por el último. Se evitó con la regla de colocación de actividades (ningún enlace intermedio de una secuencia), con 0 abortos después. Queda por corregir en la guardia para la fase P.
+- **La guardia debe olvidar el historial cuando el vehículo aparca.** `GuardiaGirosQSim` guarda el historial del vehículo entre viajes. En T10 abortó 4 vehículos que completaron una secuencia prohibida de varios enlaces entre dos viajes: llegaron por los primeros enlaces, aparcaron en uno intermedio y salieron por el último. Se evitó con la regla de colocación de actividades (ningún enlace intermedio de una secuencia), con 0 abortos después. **Corregido con la fase P:** la guardia borra el historial del vehículo al recibir `VehicleLeavesTrafficEvent` y al empezar cada iteración; `new GuardiaGirosQSim(escenario, false)` reproduce el comportamiento anterior. Casos G1a y G1b de `CasosMinimosP`.
 - `RouterUltimoGiro` elige la mejor ruta legal entre las que entran al destino por cada predecesor, hasta 3 niveles. No es un óptimo global demostrado.
 - Con 4 hilos de QSim, los eventos del mismo segundo pueden salir en otro orden de una ejecución a otra. Las rutas y el registro de la guardia no cambian.
+
+## Fase P: andar por el grafo peatonal P (P v2.1 aprobada)
+
+P es el grafo lógico peatonal: aceras, pasos de peatones, sendas, calles peatonales y, donde OpenStreetMap no dibuja acera, el eje de la calle. Es una red propia, sin nodos comunes con V. **P v2.1 se aprobó el 08-12-2026 (GeoPackage `f9f1bdad…`, red `75176f9c…`, `v_a_p` `2482f070…`, `paradas_a_p` `1a239b8c…`). Sus tiempos son supuestos sin calibrar, y el factor 3, el tope de 1.500 m en los accesos y la regla de andar más son supuestos provisionales, no calibración.** En la red conjunta V + P, los enlaces de P llevan solo el modo `walk` y estos atributos:
+
+| Atributo del enlace | Significado |
+|---|---|
+| `tipo` | Acera, cruce, senda, eje, conector de parada… |
+| `p_estado` | Ausente en la red abierta. `restringida`: «solo destino» (recinto, urbanización, aparcamiento, interior de un edificio) y lo abierto que solo se alcanza por ahí. `trozo`: trozo suelto, sin unión con la red principal. |
+| `demora_cruce_s` | Espera media de los cruces del enlace, en segundos. Ya está dentro de su velocidad: `freespeed` = longitud / (tiempo andando + espera). |
+| `cruce_p_cero`, `cruce_max_s`, `grupo_cruce` | Datos para sortear la espera en el futuro. Hoy no se usan: se cobra la media. |
+
+Qué hace MATSim con P:
+
+- **`walk` se enruta por P y no se simula en la cola.** `walk` no está en `routing.networkModes` ni en `qsim.mainMode`. `RutaPeatonalP` calcula el camino más rápido por P y devuelve un solo tramo, que QSim teletransporta durante ese tiempo. La secuencia de enlaces de P va en la descripción de la ruta, y la espera en cruces, en el atributo `esperas_cruces_s` del tramo.
+- **«Solo destino».** Un enlace `restringida` solo se usa al principio o al final de un tramo a pie, nunca de paso: se entra en un recinto si es el destino y se sale si es el origen, pero no se atraviesa. `GrafoP` lo resuelve con tres capas en la búsqueda (salida, red abierta y llegada).
+- **Sin tramos en línea recta.** Si no hay camino por P, el viaje no se puede hacer: el módulo devuelve un tramo con el modo `sin_camino_p`, que nunca se simula. `SinCaminoP` retira a esa persona antes de la primera simulación y la anota en `sin_camino_P.tsv` (persona, viaje, causa y distancia). En las iteraciones siguientes, un plan nuevo inviable se descarta y la persona sigue con otro de los suyos.
+- **Tope a pie, medido por el camino de P.** Un viaje no se hace entero a pie si su camino por P mide más que el tope (`--p-tope-a-pie`, 3.948 m por defecto). Si tampoco hay ruta de transporte público, el viaje es inviable. El mismo tope vale para el tramo a pie de acceso o de salida de una parada (`--p-tope-acceso` lo cambia solo para esos tramos): una parada cuyo camino por P lo supera no es candidata.
+- **Transporte público.** `RaptorPorP` envuelve al módulo de SwissRailRaptor sin modificarlo:
+  - *paradas de acceso y de salida:* `BuscadorParadasP` sustituye al buscador del Raptor. Elige las paradas a 970 s o menos **por P**; si hay menos de dos, la más rápida más 149 s. Ninguna a más del tope por P; `swissRailRaptor…maxRadius` se pone en ese mismo valor (3.948 m);
+  - *transbordos:* `ModuloP` carga en `minimalTransferTimes` los pares de paradas a 187 s o menos por P, y el radio en línea recta del Raptor se pone a 0 (`transitRouter.maxBeelineWalkConnectionDistance = 0`; si no, `ModuloP.preparar` falla);
+  - *viaje entero a pie:* se anda solo si `factor × coste de andar por P < coste del viaje en transporte público` (`--p-factor-andar`, 1 por defecto; mismo sentido que `directWalkFactor`). Con `inf` nunca se anda el viaje entero si hay ruta;
+  - *segunda consulta:* cuando andando se llega a la parada de bajada antes que en el autobús, el Raptor no guarda esa llegada y no devuelve ninguna ruta, aunque el autobús exista. Si la primera consulta no trae transporte público y hay paradas en los dos extremos, `RaptorPorP` repite la consulta sin dejar andar de parada en parada antes de subir: `BuscadorParadasP` reparte las mismas paradas en dos grupos sin paradas comunes (cada una, en el extremo del que está más cerca por P). La ruta que salga lleva autobús y se compara con andar como cualquier otra;
+  - *autobús con el que se anda más:* con `--p-sin-autobus-si-se-anda-mas`, no se coge el transporte público si con él se anda lo mismo o más que yendo a pie. Se compara la suma de los tiempos de los tramos a pie del viaje (acceso, transbordos y salida, por P) con el tiempo de andar el viaje entero por P; si es igual o mayor y el viaje entero cabe en el tope, se anda entero. No depende del factor;
+  - *acceso fundido:* con acceso intermodal, SwissRailRaptor intercala a menudo un «transbordo» a pie entre el acceso y la primera subida (`hasIntermodalAccess` en `SwissRailRaptorCore.calcLeastCostRoute`). `RaptorPorP` sustituye todo lo que se anda antes de la primera subida, y después de la última bajada, por un solo tramo directo por P.
+- **Conexión de P con V y con las paradas.** `ConectoresP` lee dos tablas hechas en el SIG: `paradas_a_p.tsv` (parada → enlace de P que termina en su ancla) y `v_a_p.tsv` (enlace de V → enlace de la red principal de P: mismo eje o acera de la derecha). Las filas con `via = reserva` son enlaces de V sin vía andable a lo largo (vías rápidas): van al enlace más cercano de la red principal y se cuentan aparte.
+- **P no entra en QSim.** `ModuloP.preparar` copia P a un grafo compacto (`GrafoP`) y saca sus enlaces de la red del escenario; `output_network.xml.gz` solo lleva V.
+- **Guardia de giros:** olvida el historial al aparcar (ver Límites conocidos).
+
+| Clase (`peatonal`) | Qué hace |
+|---|---|
+| `GrafoP` | Enlaces `walk` de la red en vectores, con su estado y su espera; árbol de caminos con límite de tiempo, directo e inverso, con la regla de «solo destino». |
+| `ConectoresP` | Lleva cada extremo de viaje a un punto de P: parada, enlace de P, tabla V → P (regla o reserva) o, en último caso y contado aparte, el enlace más cercano de la red principal. |
+| `RutaPeatonalP` | Módulo de ruta de `walk`: camino exacto entre los dos puntos, tope del viaje entero a pie por el camino y viaje inviable si no hay camino. |
+| `BuscadorParadasP` | Paradas de acceso y de salida del transporte público por el tiempo por P, con el tope de distancia por P. |
+| `RaptorPorP` | Módulo de ruta del transporte público con todo lo que se anda por P; decide el viaje entero a pie y, si se pide, escribe el registro de decisiones. |
+| `SinCaminoP` | Retira y anota a las personas con un viaje inviable. |
+| `ModuloP` | Instala los módulos, carga los tiempos de transbordo y retira P de la red de QSim. Sus `Opciones` reúnen los umbrales. |
+| `EjecutarP` | Lanzador: `ultimogiro.Ejecutar` más P. Sin `--p-v-a-p` y `--p-paradas`, andar sigue teletransportado. |
+| `CasosMinimosP`, `CasosMinimosPv2` | 37 casos mínimos sobre una red de juguete; su prueba JUnit es `CasosMinimosPTest`. |
+
+Configuración que necesita `ModuloP` (ver `configs/P03.xml`): `teleportedModeParameters` de `walk` (da la velocidad en llano), `swissRailRaptor.useIntermodalAccessEgress = true` con un solo `intermodalAccessEgress` de modo `walk` y sin filtros, `transitRouter.directWalkFactor` muy alto (la comparación con andar la hace `RaptorPorP`), `transitRouter.maxBeelineWalkConnectionDistance = 0` y `maxRadius` del acceso intermodal igual al tope a pie.
+
+```sh
+java -Xmx18g -cp matsim-example-project-0.0.1-SNAPSHOT.jar org.matsim.project.madrid.peatonal.EjecutarP \
+  scenarios/madrid/configs/P03.xml --salida <carpeta_nueva> --semilla 4711 \
+  --penal <ruta>/penalizados_V_v5.tsv --ultimo-giro \
+  --p-v-a-p <ruta>/v_a_p.tsv --p-paradas <ruta>/paradas_a_p.tsv
+```
+
+| Opción de `EjecutarP` | Por defecto | Qué hace |
+|---|---|---|
+| `--p-tope-a-pie m` | 3948 | Tope del viaje entero a pie, en metros por el camino de P. 0 = sin tope. |
+| `--p-tope-acceso m` | el anterior | Tope del tramo a pie de acceso o de salida de una parada, en metros por el camino de P. |
+| `--p-transbordo recta` o `P:umbral_s` | `P:187` | Criterio de los pares de transbordo: radio en línea recta de la configuración o tiempo por P. |
+| `--p-acceso recta` o `P:umbral_s:ampliacion_s` | `P:970:149` | Criterio de las paradas de acceso: buscador del Raptor o tiempo por P. |
+| `--p-factor-andar f` | 1.0 | Factor del coste de andar el viaje entero frente al transporte público. `inf`: no se anda si hay ruta. |
+| `--p-sin-autobus-si-se-anda-mas` | no | No se coge el transporte público si con él se anda, en tiempo y por P, lo mismo o más que yendo a pie. |
+| `--p-registro-decisiones` | no | Escribe `decisiones_tp.tsv`: por viaje, el coste en transporte público, el de andar, la decisión, la consulta que dio la ruta (1 o 2), las líneas, las paradas de subida y de bajada, el tiempo en transporte público y lo que se anda con él. |
+| `--tp-subir-cualquier-linea` | no | Opción E. El viajero sube a cualquier línea que pare en su parada de bajada, no solo a la de su plan (`transit.boardingAcceptance = checkStopOnly`; en MATSim 2026.0 no se puede poner en el XML). `recursos_ejecucion.json` anota `tp_subida`: `checkStopOnly` con la opción y `checkLineAndStop` sin ella. Ver [Opción E](#opción-e-subir-a-cualquier-línea-que-pare-en-la-bajada). |
+| `--retirar-personas archivo` | no | Retira antes de empezar a las personas de la lista (una por línea, con cabecera). Vale con y sin P: sirve para comparar varias ejecuciones con las mismas personas. |
+| `--p-escala-tiempo f` | 1.0 | Multiplica todos los tiempos de P (sensibilidad de la velocidad). |
+
+`configs/P03.xml` es la configuración de P v2.1 (población G02b, semilla 4711, muestra del 2 %, diez iteraciones) y `configs/P03_it0.xml`, la misma con una sola iteración.
+
+### P v2.1 aprobada (08-12-2026)
+
+Datos de P v2.1 (no están en el repositorio), en `03_Datos/analisis/mapa_gis_madrid/resultados/2026-12-08_P_v2_1_aprobada_20261208/`:
+
+| Archivo | Bytes | SHA-256 |
+|---|---:|---|
+| `P_v2_1_aprobada_20261208.gpkg` | 775.606.272 | `f9f1bdad6921f3e634984212eba860d0aceecb372bcc292f2148f13d3868f9ec` |
+| `matsim/network_V_v5_3_P_v2_1_aprobada_20261208.xml.gz` | 67.782.059 | `75176f9cb1a02b2c33f73d2d4169862eaeff0e9f41b3c3f4c80b5b2ad12ad7fb` |
+| `matsim/v_a_p_P_v2_1_aprobada_20261208.tsv` | 43.482.611 | `2482f070d68318f8db4cc657b4a82994bd13dbc624158b971b28c4882f42a33e` |
+| `matsim/paradas_a_p_P_v2_1_aprobada_20261208.tsv` | 1.199.557 | `1a239b8cced0b9dcea7b5a86cb56ee44fa3a9488631ab0520bc8d952e5cc44a7` |
+
+La aprobación alcanza a esos cuatro archivos. P v2.1 es P v2 con tres clases de corrección: se quitan cruces a ras supuestos sobre carreteras y vías rápidas donde no hay paso de peatones, se corrige el nivel de pasos inferiores y puentes, y se añaden unas pocas uniones que faltaban. `paradas_a_p` no cambia.
+
+En la red conjunta, el texto de los 585.070 enlaces de V es idéntico, línea a línea, al de la red de V v5.3 aprobada; los 1.807.122 enlaces de P llevan solo `walk`.
+
+Memoria: con la población del 2 %, una iteración usa hasta 16,3 GB con `-Xmx18g`, y las diez iteraciones con `-Xmx20g`, hasta 21 GB. En un equipo de 32 GB no cabe otra tarea pesada a la vez.
+
+### Opción E: subir a cualquier línea que pare en la bajada
+
+En MATSim, el viajero de transporte público solo sube a la línea y la ruta de su plan. Si pierde ese autobús, espera el siguiente de la misma línea aunque pase otro que le lleve. Con `--tp-subir-cualquier-linea`, sube al primer vehículo que pare en su parada de bajada. **Adoptada el 07-12-2026: se usa en las ejecuciones con transporte público desde entonces.**
+
+- Efecto medido con P v2 (G02b al 2 %, semilla 4711, iteración 10): las personas que no terminan el día bajan de 358 a 241, las esperas de más de 60 minutos de 267 a 166, y el tiempo dentro del vehículo por tramo sube un 0,8 %.
+- Las ejecuciones con E y sin E no se pueden mezclar en una comparación: hay que repetir el control con la misma opción.
+
+Límites de E:
+
+- **Es un arreglo parcial.** No hay replanificación durante el día: quien pierde su autobús solo puede coger otro que pare en su bajada. No cambia de hora ni de modo, y al día siguiente repite el mismo plan. El autobús planificado se pierde igual que sin E (19 % de los tramos de autobús).
+- **La línea usada deja de ser la del plan,** así que las tablas por línea cambian de significado.
+- **El retraso de los autobuses es un límite declarado.** Los autobuses circulan con el tráfico de V y llegan tarde, y el router planifica con el horario teórico. Quienes no terminan el día quedan fuera de las comparaciones.
+- No hay `TimeAllocationMutator`, elección de modo, Metro ni Cercanías: son trabajo futuro.
+- Medido con una semilla, la iteración 10, población artificial y solo autobuses.
+
+Límites de P v2.1, que quedan declarados y no aprobados: 116 tramos de P (6,6 km) son andables por el eje de una vía `trunk` o `trunk_link` y no se han revisado caso a caso; 128 cruces supuestos sobre vía rápida se quedan por regla, sin mirarlos uno a uno; y al comparar dos versiones de P, unos 2 viajes de cada 10.000 cambian de ruta lejos de todo cambio del grafo, por desempate entre rutas de igual coste (la causa es una hipótesis sin comprobar).
+
+Límites de la fase P: los umbrales y las esperas son supuestos sin calibrar; el factor de andar es una penalización para que esta población, que eligió el autobús, lo siga cogiendo, y no una calibración; sin la opción `--p-sin-autobus-si-se-anda-mas`, con ese factor hay viajes cortos en autobús en los que se anda más que yendo a pie; el horario solo tiene autobuses, así que los viajes a pie largos y las personas retiradas hay que volver a mirarlos cuando entren Metro, Cercanías y Metro Ligero; un viaje con el origen y el destino en el mismo punto se anda siempre; el acceso a pie al coche aparcado (`accessEgressModeToLink`) solo está probado en un caso mínimo; una actividad en un trozo suelto de P no tiene camino y su persona se retira; `BuscadorParadasP` no replica los filtros por persona o por parada del acceso intermodal de SwissRailRaptor ni su elección aleatoria del modo de acceso, y falla si la configuración los usa.
+
+### Comprobación de la fase P del 08-12-2026 (P v2.1)
+
+- Los 37 casos mínimos pasan (`CasosMinimosP` y `CasosMinimosPv2`). `mvnw test` da 3 pruebas de 3 (09-12-2026, en una copia fuera de OneDrive).
+- Prueba de una iteración (población G02b al 2 %, semilla 4711, 1,34 m/s) con `--p-factor-andar 3 --p-tope-acceso 1500 --p-sin-autobus-si-se-anda-mas` y la red de P v2.1: 31.850 viajes de 15.925 personas; 0 tramos a pie sin ruta por P, 0 por enlaces de V, 0 con un enlace «solo destino» de paso, 0 viajes enteros a pie de más de 3.948 m y 0 accesos de más de 1.500 m. Viaje entero a pie: 1.591 viajes.
+- Cobertura (20 % de la población en dos partes, solo enrutado): 318.520 viajes con los mismos controles a 0.
+- Prueba de diez iteraciones con las mismas opciones y `--tp-subir-cualquier-linea`: `"tp_subida":"checkStopOnly"`. En la iteración 10, 241 personas no terminan el día (241 con P v2; 211 en el control con andar teletransportado), hay 166 esperas de más de 60 minutos que terminan (166; 130) y 43.070 tramos de autobús (43.072; 41.343). P v2.1 no cambia las medidas de transporte público de P v2.
+- Límites: una semilla, población artificial y solo autobuses.
 
 ## Comprobación del 23-11-2026
 
